@@ -1,22 +1,45 @@
 const crypto = require('crypto');
 const express = require('express');
 const rateLimit = require('express-rate-limit');
-const Groq = require('groq-sdk');
 const { z } = require('zod');
 const { pool, query } = require('../db');
 const { optionalAuth, requireAuth } = require('../middleware/auth');
 
 const router = express.Router();
 
-let groqClient = null;
-function getGroqClient() {
-  if (!process.env.GROQ_API_KEY) {
-    throw new Error('GROQ_API_KEY is not configured');
+const GEMINI_CHAT_COMPLETIONS_URL =
+  'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+
+async function callGeminiChatCompletion(prompt) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured');
   }
-  if (!groqClient) {
-    groqClient = new Groq({ apiKey: process.env.GROQ_API_KEY });
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+
+  const response = await fetch(GEMINI_CHAT_COMPLETIONS_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.6,
+      max_tokens: 4096,
+      response_format: { type: 'json_object' },
+    }),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => '');
+    throw new Error(
+      `Gemini API error (${response.status}): ${errorText.slice(0, 300)}`
+    );
   }
-  return groqClient;
+
+  return response.json();
 }
 
 const aiLimiter = rateLimit({
@@ -91,14 +114,7 @@ Rules:
 - "correctIndex" MUST be an integer 0, 1, 2, or 3 corresponding to the correct item in "options".`;
 
 async function generateAndStoreQuiz({ prompt, titleFallback, topic, difficulty, sourceType, userId }) {
-  const groq = getGroqClient();
-  const completion = await groq.chat.completions.create({
-    model: 'llama-3.3-70b-versatile',
-    messages: [{ role: 'user', content: prompt }],
-    temperature: 0.6,
-    max_tokens: 4096,
-    response_format: { type: 'json_object' },
-  });
+  const completion = await callGeminiChatCompletion(prompt);
 
   const rawContent = completion.choices?.[0]?.message?.content;
   if (!rawContent) {
